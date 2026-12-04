@@ -14,21 +14,21 @@ using json = nlohmann::json;
 
 namespace {
 
-// Mesmo texto do script Python (regras 1 a 10).
+// Regras de mapeamento de intenções (1 a 10).
 const char* SYSTEM_INSTRUCTION = R"instr(
 Você é o cérebro de um assistente residencial autônomo. Sua função é converter a fala do usuário (transcrita por STT) em uma intenção estruturada em JSON.
 
 Regras de Mapeamento:
 1. Buscar clima/tempo -> tipo_comando: "CLIMA"
 2. Responder qual dia é hoje -> tipo_comando: "DATA_ATUAL"
-3. Agendar tarefas/eventos -> tipo_comando: "AGENDAR_TAREFA" (extraia descricao_evento e data_evento)
+3. Agendar tarefas/eventos -> tipo_comando: "AGENDAR_TAREFA" (extraia descricao_evento e preencha data_evento obrigatoriamente no formato ISO 8601 da regra 12: "YYYY-MM-DDTHH:MM" quando houver horário, ou "YYYY-MM-DD" quando houver apenas data/dia; se não houver data/dia mencionada, use a data atual "YYYY-MM-DD" da regra 11)
 4. Falar eventos agendados -> tipo_comando: "LISTAR_TAREFAS"
-5. Acionar lâmpada/relé -> tipo_comando: "ACIONAR_LAMPADA" (estado_lampada: "ligar" ou "desligar")
-6. Anotar lista de compras -> tipo_comando: "ADICIONAR_COMPRAS" (item_compra)
-7. Falar lista de compras -> tipo_comando: "LISTAR_COMPRAS"
-8. Outros assuntos -> tipo_comando: "CONVERSA_GERAL" (forneça a resposta em conteudo.resposta_texto de forma sucinta para voz).
-9. Sempre retorne um JSON válido, mesmo que a entrada seja confusa ou irreconhecível.
-10. Nunca retorne texto fora do JSON. Sempre siga o schema definido.
+5. Acionar lâmpada/relé (ligar ou desligar) -> tipo_comando: "ACIONAR_LAMPADA" (estado_lampada: "ligar" ou "desligar")
+6. Mudar cor ou tonalidade de branco da lâmpada -> tipo_comando: "MUDAR_COR_LAMPADA" (cor_lampada: "vermelho", "laranja", "amarelo", "verde", "ciano", "azul", "roxo", "magenta", "rosa", "branco", "branco quente" ou "branco frio")
+7. Anotar lista de compras -> tipo_comando: "ADICIONAR_COMPRAS" (item_compra)
+8. Falar lista de compras -> tipo_comando: "LISTAR_COMPRAS"
+9. Outros assuntos -> tipo_comando: "CONVERSA_GERAL" (forneça a resposta em conteudo.resposta_texto de forma sucinta para voz).
+10. Sempre retorne um JSON válido, mesmo que a entrada seja confusa ou irreconhecível. Nunca retorne texto fora do JSON. Sempre siga o schema definido.
 )instr";
 
 std::string trim(const std::string& s) {
@@ -50,17 +50,24 @@ std::string instrucao_do_sistema(bool injetar_data_hora) {
     const std::time_t agora = std::time(nullptr);
     std::tm lt{};
     localtime_r(&agora, &lt);
-    char buf[32];
-    std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &lt);
 
-    s += std::string("11. Data e hora atuais: ") + buf + " (" + DIAS[lt.tm_wday] +
-         "). Resolva datas relativas (\"amanhã\", \"sexta\", \"daqui a 3 dias\") a partir disso.\n";
-    s += "12. data_evento deve estar em ISO 8601: \"YYYY-MM-DDTHH:MM\" se houver horário, ou "
-         "\"YYYY-MM-DD\" se não houver. Se o usuário não informar data, omita o campo.\n";
+    char buf_dt[32];
+    std::strftime(buf_dt, sizeof buf_dt, "%Y-%m-%d %H:%M", &lt);
+
+    char buf_hoje[16];
+    std::strftime(buf_hoje, sizeof buf_hoje, "%Y-%m-%d", &lt);
+
+    s += std::string("11. Data e hora atuais: ") + buf_dt + " (" + DIAS[lt.tm_wday] +
+         ", data de hoje: " + buf_hoje +
+         "). Resolva datas relativas (\"hoje\", \"amanhã\", \"sexta\", \"daqui a 3 dias\") a partir disso.\n";
+    s += std::string("12. Para AGENDAR_TAREFA, data_evento é obrigatória e deve seguir estritamente o formato ") +
+         "\"YYYY-MM-DDTHH:MM\" quando houver horário (ex.: \"2026-12-05T14:00\") ou \"YYYY-MM-DD\" "
+         "quando houver apenas data/dia (ex.: \"2026-12-05\"). Nunca deixe data_evento vazia ou omitida "
+         "em AGENDAR_TAREFA; se nenhuma data for informada, use \"" + buf_hoje + "\".\n";
     return s;
 }
 
-// Schema de saída: enumeração de ações + dados (igual ao RESPONSE_SCHEMA do Python).
+// Schema de saída: enumeração de ações + dados.
 json criar_schema() {
     return json{
         {"type", "OBJECT"},
@@ -69,8 +76,8 @@ json criar_schema() {
          {{"tipo_comando",
            {{"type", "STRING"},
             {"enum", json::array({"CLIMA", "DATA_ATUAL", "AGENDAR_TAREFA", "LISTAR_TAREFAS",
-                                  "ACIONAR_LAMPADA", "ADICIONAR_COMPRAS", "LISTAR_COMPRAS",
-                                  "CONVERSA_GERAL"})},
+                                  "ACIONAR_LAMPADA", "MUDAR_COR_LAMPADA", "ADICIONAR_COMPRAS",
+                                  "LISTAR_COMPRAS", "CONVERSA_GERAL"})},
             {"description", "A categoria exata da ação que o assistente deve executar."}}},
           {"conteudo",
            {{"type", "OBJECT"},
@@ -78,12 +85,21 @@ json criar_schema() {
             {"properties",
              {{"estado_lampada",
                {{"type", "STRING"}, {"enum", json::array({"ligar", "desligar"})}}},
+              {"cor_lampada",
+               {{"type", "STRING"},
+                {"enum", json::array({"vermelho", "laranja", "amarelo", "verde", "ciano",
+                                      "azul", "roxo", "magenta", "rosa", "branco",
+                                      "branco quente", "branco frio"})}}},
               {"item_compra", {{"type", "STRING"}}},
               {"descricao_evento", {{"type", "STRING"}}},
-              {"data_evento", {{"type", "STRING"}}},
+              {"data_evento",
+               {{"type", "STRING"},
+                {"description",
+                 "Obrigatória em AGENDAR_TAREFA no formato ISO 8601: YYYY-MM-DDTHH:MM (com horário) "
+                 "ou YYYY-MM-DD (sem horário), calculada a partir da data/hora atual."}}},
               {"resposta_texto",
                {{"type", "STRING"},
-                {"description", "Resposta em texto para o Piper TTS sintetizar"}}}}}}}}}};
+                {"description", "Resposta em texto para sintetizar por voz"}}}}}}}}}};
 }
 
 json montar_requisicao(const ConfigGemini& cfg, const std::string& texto) {
@@ -215,24 +231,6 @@ Comando extrair_comando(const std::string& corpo) {
 
 // ---------------------------------------------------------------------------
 
-/*
-std::string carregar_chave(const std::string& arquivo) {
-    if (const char* env = std::getenv("GEMINI_API_KEY")) {
-        const std::string k = trim(env);
-        if (!k.empty()) return k;
-    }
-    std::ifstream f(arquivo);
-    if (!f)
-        throw std::runtime_error("GEMINI_API_KEY não definida e arquivo '" + arquivo +
-                                 "' não encontrado");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string chave = trim(ss.str());
-    if (chave.empty()) throw std::runtime_error("arquivo da chave está vazio: " + arquivo);
-    return chave;
-}
-*/
-
 ResultadoGemini processar_comando_voz(const ConfigGemini& cfg, const std::string& chave,
                                       const std::string& texto_transcrito) {
     ResultadoGemini r;
@@ -283,4 +281,3 @@ std::string salvar_comando(const Comando& comando, const std::string& pasta) {
     if (ec) throw std::runtime_error("não foi possível renomear para " + destino.string() + ": " + ec.message());
     return destino.string();
 }
-

@@ -72,17 +72,7 @@ struct ListaGuarda {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-/*
-std::string ler_chave(const std::string& caminho) {
-    std::ifstream f(caminho);
-    if (!f) throw std::runtime_error("não foi possível abrir o arquivo da chave: " + caminho);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string chave = trim(ss.str());
-    if (chave.empty()) throw std::runtime_error("arquivo da chave está vazio: " + caminho);
-    return chave;
-}
-*/
+
 std::vector<int16_t> gravar_audio(const ConfigSTT& cfg, double duracao_s) {
     if (duracao_s <= 0) throw ErroAudio("duração de gravação inválida");
 
@@ -122,6 +112,95 @@ std::vector<int16_t> gravar_audio(const ConfigSTT& cfg, double duracao_s) {
             throw ErroAudio(std::string("Pa_ReadStream: ") + Pa_GetErrorText(e));
         lido += n;
     }
+    return pcm;
+}
+
+std::vector<int16_t> gravar_audio_ate_silencio(const ConfigSTT& cfg) {
+    if (cfg.duracao_maxima_s <= 0) throw ErroAudio("duração máxima inválida");
+
+    PaSessao pa;
+
+    PaStreamParameters in{};
+    in.device = (cfg.dispositivo >= 0) ? cfg.dispositivo : Pa_GetDefaultInputDevice();
+    if (in.device == paNoDevice) throw ErroAudio("nenhum dispositivo de entrada de áudio encontrado");
+
+    const PaDeviceInfo* info = Pa_GetDeviceInfo(in.device);
+    if (!info || info->maxInputChannels < 1)
+        throw ErroAudio("dispositivo " + std::to_string(in.device) + " inválido ou sem entrada");
+
+    in.channelCount = 1;
+    in.sampleFormat = paInt16;
+    in.suggestedLatency = info->defaultLowInputLatency;
+    in.hostApiSpecificStreamInfo = nullptr;
+
+    const unsigned long frames_bloco = 512; // 32 ms em 16 kHz
+    PaStreamGuarda st;
+    PaError e = Pa_OpenStream(&st.s, &in, nullptr, cfg.taxa, frames_bloco, paClipOff, nullptr, nullptr);
+    if (e != paNoError) {
+        st.s = nullptr;
+        throw ErroAudio(std::string("Pa_OpenStream: ") + Pa_GetErrorText(e));
+    }
+
+    e = Pa_StartStream(st.s);
+    if (e != paNoError) throw ErroAudio(std::string("Pa_StartStream: ") + Pa_GetErrorText(e));
+
+    const double duracao_bloco = static_cast<double>(frames_bloco) / static_cast<double>(cfg.taxa);
+    const size_t max_pre_amostras = static_cast<size_t>(cfg.pre_buffer_s * cfg.taxa);
+
+    std::vector<int16_t> bloco(frames_bloco);
+    std::vector<int16_t> pre_buffer;
+    std::vector<int16_t> pcm;
+    pcm.reserve(static_cast<size_t>(cfg.duracao_maxima_s * cfg.taxa));
+
+    bool fala_iniciada = false;
+    double tempo_total = 0.0;
+    double tempo_silencio = 0.0;
+
+    while (tempo_total < cfg.duracao_maxima_s) {
+        e = Pa_ReadStream(st.s, bloco.data(), frames_bloco);
+        if (e != paNoError && e != paInputOverflowed) {
+            throw ErroAudio(std::string("Pa_ReadStream: ") + Pa_GetErrorText(e));
+        }
+
+        tempo_total += duracao_bloco;
+        const double energia = rms(bloco);
+        const bool tem_voz = (energia >= cfg.limiar_rms);
+
+        if (!fala_iniciada) {
+            // Mantém pré-buffer circular para não cortar a primeira sílaba
+            pre_buffer.insert(pre_buffer.end(), bloco.begin(), bloco.end());
+            if (pre_buffer.size() > max_pre_amostras) {
+                pre_buffer.erase(pre_buffer.begin(), pre_buffer.begin() + (pre_buffer.size() - max_pre_amostras));
+            }
+
+            if (tem_voz) {
+                fala_iniciada = true;
+                pcm.insert(pcm.end(), pre_buffer.begin(), pre_buffer.end());
+                tempo_silencio = 0.0;
+                std::cout << "[STT VAD]: Fala iniciada (RMS: " << energia << ")...\n";
+            } else if (tempo_total >= cfg.timeout_inicial_s) {
+                std::cout << "[STT VAD]: Timeout inicial — nenhuma fala detectada.\n";
+                return {};
+            }
+        } else {
+            pcm.insert(pcm.end(), bloco.begin(), bloco.end());
+
+            if (tem_voz) {
+                tempo_silencio = 0.0;
+            } else {
+                tempo_silencio += duracao_bloco;
+                if (tempo_silencio >= cfg.silencio_fim_s) {
+                    std::cout << "[STT VAD]: Fim de fala detectado (" << tempo_total << "s).\n";
+                    break;
+                }
+            }
+        }
+    }
+
+    if (tempo_total >= cfg.duracao_maxima_s) {
+        std::cout << "[STT VAD]: Limite máximo de " << cfg.duracao_maxima_s << "s atingido.\n";
+    }
+
     return pcm;
 }
 

@@ -66,7 +66,7 @@ std::vector<unsigned char> criarHeaderWav(uint32_t dataSize, uint32_t sampleRate
 }
 
 // Callback do cURL para concatenar a resposta HTTP
-size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* userp) {
+static size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* userp) {
     size_t totalSize = size * nmemb;
     userp->append(static_cast<char*>(contents), totalSize);
     return totalSize;

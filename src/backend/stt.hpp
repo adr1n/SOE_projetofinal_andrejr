@@ -1,7 +1,3 @@
-// stt.hpp: Speech-to-Text via Groq (Whisper) em C++.
-// Equivalente em C++ do script Python com sounddevice + groq.
-//
-// Dependências: libcurl (HTTP) e PortAudio (microfone).
 #pragma once
 
 #include <cstdint>
@@ -9,36 +5,33 @@
 #include <string>
 #include <vector>
 
-// Falha ao acessar o microfone (dispositivo ausente, ocupado, formato não suportado...)
-struct ErroAudio : std::runtime_error { using std::runtime_error::runtime_error; };
-// Falha de rede ou resposta de erro da API
-struct ErroAPI : std::runtime_error { using std::runtime_error::runtime_error; };
-
-struct ConfigSTT {
-    std::string url    = "https://api.groq.com/openai/v1/audio/transcriptions";
-    std::string modelo = "whisper-large-v3";   // alternativa mais rápida: "whisper-large-v3-turbo"
-    std::string idioma = "pt";
-    int taxa           = 16000;                // Hz (mono, 16 bits)
-    int dispositivo    = -1;                   // índice do PortAudio; -1 = dispositivo padrão
-    int timeout_s      = 20;                   // tempo máximo da requisição HTTP
+struct ErroAudio : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 
-// Lê a chave de API de um arquivo (descarta espaços e quebras de linha).
-// Lança std::runtime_error se o arquivo não abrir ou estiver vazio.
-//std::string ler_chave(const std::string& caminho);
+struct ErroAPI : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
-// Grava 'duracao_s' segundos do microfone (mono, int16, cfg.taxa Hz). Lança ErroAudio.
+struct ConfigSTT {
+    int dispositivo = -1;
+    int taxa = 16000;
+    std::string modelo = "whisper-large-v3";
+    std::string idioma = "pt";
+    std::string url = "https://api.groq.com/openai/v1/audio/transcriptions";
+    int timeout_s = 15;
+
+    // Parâmetros do VAD (Detecção de Fim de Fala)
+    double limiar_rms = 250.0;        // Limiar de energia para considerar voz
+    double duracao_maxima_s = 15.0;   // Limite máximo do prompt
+    double silencio_fim_s = 1.3;      // Tempo de silêncio após fala para encerrar
+    double timeout_inicial_s = 4.0;   // Tempo máximo aguardando início da fala
+    double pre_buffer_s = 0.3;        // Pré-buffer para não cortar a 1ª sílaba
+};
+
 std::vector<int16_t> gravar_audio(const ConfigSTT& cfg, double duracao_s);
-
-// Valor RMS do sinal, na escala do int16 (silêncio ~ dezenas; voz ~ centenas ou milhares).
+std::vector<int16_t> gravar_audio_ate_silencio(const ConfigSTT& cfg);
 double rms(const std::vector<int16_t>& pcm);
-
-// Empacota PCM 16-bit mono em um arquivo WAV, inteiramente em memória.
 std::vector<uint8_t> montar_wav(const std::vector<int16_t>& pcm, int taxa);
-
-// Envia o WAV ao endpoint de transcrição e devolve o texto. Lança ErroAPI.
-std::string transcrever(const ConfigSTT& cfg, const std::string& chave,
-                        const std::vector<uint8_t>& wav);
-
-// Imprime em stdout os dispositivos de entrada vistos pelo PortAudio.
+std::string transcrever(const ConfigSTT& cfg, const std::string& chave, const std::vector<uint8_t>& wav);
 void listar_dispositivos();
