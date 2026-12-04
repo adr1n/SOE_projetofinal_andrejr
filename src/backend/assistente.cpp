@@ -181,6 +181,9 @@ int main() {
         std::cerr << "[PAI]: Aviso lâmpada não configurada (" << motivo_lampada << ")\n";
     }
 
+    ConfigTtsLocal cfg_tts_local = tts_config_do_ambiente();
+    std::cout << "[PAI]: Servidor TTS local: " << cfg_tts_local.url << "\n";
+
     // 2. Cria o Pipe(comunicação Pai -> Filho)
     int fd[2];
     if (pipe(fd) < 0) {
@@ -355,7 +358,7 @@ int main() {
                     db.adicionar_compra(item);
                     std::string fala = item + " adicionado à lista de compras.";
                     std::cout << "[ACAO]: " << fala << "\n";
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "LISTAR_COMPRAS") {
@@ -369,7 +372,7 @@ int main() {
                     catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "AGENDAR_TAREFA") {
@@ -393,7 +396,7 @@ int main() {
                     }catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "LISTAR_TAREFAS") {
@@ -416,13 +419,13 @@ int main() {
                     catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "CONVERSA_GERAL") {
                     std::string resposta = resultado_gemini.comando["conteudo"]["resposta_texto"];
                     std::cout << "[GEMINI]: " << resposta << "\n";
-                    if (gerarAudioGeminiTTS(resposta, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(resposta, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 }

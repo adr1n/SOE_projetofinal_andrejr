@@ -2,24 +2,21 @@
 
 #include <string>
 
-// ============================================================================
-// Biblioteca TTS (Text-to-Speech) via Google Gemini API
-// ============================================================================
-// Vozes disponíveis: "Puck" (padrão), "Charon", "Aoede", "Fenrir", "Kore"
+struct ConfigTtsLocal {
+    std::string url = "http://127.0.0.1:8891/tts";
+    std::string cache_dir = "./audio_cache";
+    long connect_timeout_s = 2;
+    long timeout_s = 12;
+};
 
-// 1. Obtém a chave da API do Gemini (busca por argumento, variáveis de ambiente
-//    GEMINI_API / GEMINI_API_KEY ou arquivo API/gemini_api.txt).
-std::string obterChaveGemini(const std::string& argChave = "");
+ConfigTtsLocal tts_config_do_ambiente();
 
-// 2. Sintetiza um texto em áudio WAV e salva no caminho 'outputFile'.
-// Parâmetros:
-//   - texto: String contendo a frase a ser falada.
-//   - apiKey: Chave do Gemini (se vazia "", tenta buscar automaticamente).
-//   - outputFile: Caminho do arquivo de saída (padrão "Audio/saida.wav").
-//   - voz: Nome da voz desejada (padrão "Puck").
-// Retorna:
-//   - true se o áudio foi gerado e salvo com sucesso; false caso contrário.
-bool gerarAudioGeminiTTS(const std::string& texto,
-                         const std::string& apiKey = "",
-                         const std::string& outputFile = "Audio/saida.wav",
-                         const std::string& voz = "Puck");
+// Baixa o WAV do servidor TTS local e grava em caminho_wav (via arquivo temporário + rename).
+bool gerar_audio_tts_local(const std::string& texto,
+                           const std::string& caminho_wav,
+                           const ConfigTtsLocal& cfg = {});
+
+// Usa o cache local se disponível; caso contrário, solicita ao servidor TTS local e reproduz com aplay.
+bool sintetizar_e_falar(const std::string& texto,
+                        bool usar_cache = true,
+                        const ConfigTtsLocal& cfg = {});
