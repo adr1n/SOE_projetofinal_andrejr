@@ -39,7 +39,15 @@ Durante a integração final e os testes em ambiente externo ao laboratório/res
 
 No entanto, mesmo com dificuldades para acessar a Lâmpada na faculdade, a conexão funcionou no ambiente residencial com um roteador sem bloqueio:
 
+Teste sem Voz:
+![Teste sem Voz](https://github.com/adr1n/SOE_projetofinal_andrejr/blob/main/docs/figs/lampada_funcionando.png?raw=true)
 
+Teste com Voz:
+![Teste com Voz](https://github.com/adr1n/SOE_projetofinal_andrejr/blob/main/docs/figs/alexa_recebendo_comandos.png?raw=true)
+
+Lâmpada ligada:
+
+<img src="https://github.com/adr1n/SOE_projetofinal_andrejr/blob/main/docs/figs/IMG_20261205_160910.jpg?raw=true" alt="Lâmpada ligada" width="200">
 
 ## Conclusões
 
