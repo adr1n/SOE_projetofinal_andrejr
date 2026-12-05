@@ -20,12 +20,14 @@
 #include "armazenamento.hpp"
 #include "tts_manager.hpp"
 #include "telegram_bot.hpp"
+#include "lampada.hpp"
+
 // ============================================================================
 // Estados da FSM (Fluxograma do Assistente)
 // ============================================================================
 enum class EstadoAssistente {
     MONITORANDO_WAKEWORD, // 1 e 2: Aguarda ativação da palavra-chave
-    GRAVANDO_COMANDO,     // 3 e 4: Aciona LED e grava 4s de comando (avalia RMS)
+    GRAVANDO_COMANDO,     // 3 e 4: Aciona LED e grava comando até detectar silêncio
     PROCESSANDO_STT,      // 5: Envia áudio ao Groq Whisper e gera texto
     INTERPRETANDO_GEMINI, // 6: Envia texto ao Gemini e valida intenção
     EXECUTANDO_ACAO,      // 7 e 8: Pisca LED e despacha o comando
@@ -165,8 +167,22 @@ int main() {
     }
     std::cout << "[PAI]: Chave Gemini: " << (chave_gemini.empty() ? "<não encontrada>" : "<carregada>") << "\n";
 
-    std::string token = std::getenv("TELEGRAM_TOKEN");
-    std::string chatId = std::getenv("TELEGRAM_CHATID");
+    const char* env_token = std::getenv("TELEGRAM_TOKEN");
+    const char* env_chat  = std::getenv("TELEGRAM_CHATID");
+    std::string token  = env_token ? env_token : "";
+    std::string chatId = env_chat  ? env_chat  : "";
+
+    ConfigLampada cfg_lampada = lampada_config_do_ambiente();
+    std::string motivo_lampada;
+    if (lampada_config_valida(cfg_lampada, &motivo_lampada)) {
+        std::cout << "[PAI]: Config lâmpada carregada (ID: " << cfg_lampada.id
+                  << ", IP: " << (cfg_lampada.ip.empty() ? "<auto UDP>" : cfg_lampada.ip) << ")\n";
+    } else {
+        std::cerr << "[PAI]: Aviso lâmpada não configurada (" << motivo_lampada << ")\n";
+    }
+
+    ConfigTtsLocal cfg_tts_local = tts_config_do_ambiente();
+    std::cout << "[PAI]: Servidor TTS local: " << cfg_tts_local.url << "\n";
 
     // 2. Cria o Pipe(comunicação Pai -> Filho)
     int fd[2];
@@ -202,6 +218,11 @@ int main() {
 
     Armazenamento db("Dados/Assistente.db");
     ConfigSTT cfg_stt;
+    // Se precisar calibrar o VAD sem recompilar o stt.cpp, ajuste aqui:
+    // cfg_stt.limiar_rms = 250.0;
+    // cfg_stt.duracao_maxima_s = 15.0;
+    // cfg_stt.silencio_fim_s = 1.3;
+
     ConfigGemini cfg_gemini;
 
     EstadoAssistente estado = EstadoAssistente::MONITORANDO_WAKEWORD;
@@ -235,26 +256,26 @@ int main() {
             }
 
             // ----------------------------------------------------------------
-            // 3 & 4: Gravando e Validando Áudio do Comando
+            // 3 & 4: Gravando até Fim de Fala (VAD) e Validando Áudio
             // ----------------------------------------------------------------
             case EstadoAssistente::GRAVANDO_COMANDO: {
-                std::cout << "[PAI]: Escutando comando por 4 segundos...\n";
+                std::cout << "[PAI]: Escutando comando (máx " << cfg_stt.duracao_maxima_s << "s)...\n";
                 try {
-                    pcm_comando = gravar_audio(cfg_stt, 4.0);
+                    pcm_comando = gravar_audio_ate_silencio(cfg_stt);
                 } catch (const std::exception& e) {
                     std::cerr << "[PAI ERRO Gravação]: " << e.what() << "\n";
                     estado = EstadoAssistente::ERRO_NAO_ENTENDEU;
                     break;
                 }
 
-                // Avalia se o comando gravado possui informação sonora (RMS)
-                double nivel_rms = rms(pcm_comando);
-                std::cout << "[PAI]: Nível de energia RMS = " << nivel_rms << "\n";
-
-                if (nivel_rms < 5.0) { // Silêncio ou ruído irrelevante
+                if (pcm_comando.empty()) {
                     std::cout << "[PAI]: Nenhum comando detectado (silêncio).\n";
                     estado = EstadoAssistente::ERRO_NAO_ENTENDEU;
                 } else {
+                    double nivel_rms = rms(pcm_comando);
+                    std::cout << "[PAI]: Áudio capturado ("
+                              << (static_cast<double>(pcm_comando.size()) / cfg_stt.taxa)
+                              << "s) | Nível RMS = " << nivel_rms << "\n";
                     estado = EstadoAssistente::PROCESSANDO_STT;
                 }
                 break;
@@ -310,17 +331,34 @@ int main() {
                     std::string estado_lamp = resultado_gemini.comando["conteudo"]["estado_lampada"];
                     if (estado_lamp == "ligar") {
                         std::cout << "[ACAO]: Ligando lâmpada...\n";
+                        ResultadoLampada r = lampada_ligar(cfg_lampada);
+                        if (!r.ok) {
+                            std::cerr << "[LAMPADA ERRO]: " << r.erro << "\n";
+                        }
                         tocar_audio_interrompivel("Audio/ligando_lampada_sala.wav");
                     } else {
                         std::cout << "[ACAO]: Desligando lâmpada...\n";
+                        ResultadoLampada r = lampada_desligar(cfg_lampada);
+                        if (!r.ok) {
+                            std::cerr << "[LAMPADA ERRO]: " << r.erro << "\n";
+                        }
                         tocar_audio_interrompivel("Audio/desligando_lampada_sala.wav");
+                    }
+                } else if (tipo == "MUDAR_COR_LAMPADA") {
+                    std::string cor = resultado_gemini.comando["conteudo"].value("cor_lampada", "");
+                    if (!cor.empty()) {
+                        std::cout << "[ACAO]: Alterando cor da lâmpada para " << cor << "...\n";
+                        ResultadoLampada r = lampada_cor_nome(cfg_lampada, cor);
+                        if (!r.ok) {
+                            std::cerr << "[LAMPADA ERRO]: " << r.erro << "\n";
+                        }
                     }
                 } else if (tipo == "ADICIONAR_COMPRAS") {
                     std::string item = resultado_gemini.comando["conteudo"]["item_compra"];
                     db.adicionar_compra(item);
                     std::string fala = item + " adicionado à lista de compras.";
                     std::cout << "[ACAO]: " << fala << "\n";
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "LISTAR_COMPRAS") {
@@ -334,23 +372,31 @@ int main() {
                     catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "AGENDAR_TAREFA") {
+                    if (!resultado_gemini.comando.is_null()) {
+                        std::cout << "[GEMINI JSON COMPLETO]:\n"
+                                  << resultado_gemini.comando.dump(2) << "\n";
+                    }
                     std::string desc = resultado_gemini.comando["conteudo"]["descricao_evento"];
                     std::string data = resultado_gemini.comando["conteudo"].value("data_evento", "");
-                    db.agendar_tarefa(desc, data);
+
+                    try{
+                        db.agendar_tarefa(desc, data);
+                    }catch(const std::exception& e){
+                        std::cout << "[ARMAZENAMENTO]: Erro ao armazenar tarefa: " << e.what() << std::endl;
+                    }
                     std::string fala = "Agendado: " + desc;
                     if (!data.empty()) fala += " para " + data;
                     std::cout << "[ACAO]: " << fala << "\n";
                     try{
                         enviarMensagemTelegram(token, chatId, fala);
-                    }
-                    catch(const std::exception& e){
+                    }catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "LISTAR_TAREFAS") {
@@ -373,13 +419,13 @@ int main() {
                     catch(const std::exception& e){
                         std::cout << "[TELEGRAM]: Erro ao enviar mensagens: " << e.what() << std::endl;
                     }
-                    if (gerarAudioGeminiTTS(fala, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(fala, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 } else if (tipo == "CONVERSA_GERAL") {
                     std::string resposta = resultado_gemini.comando["conteudo"]["resposta_texto"];
                     std::cout << "[GEMINI]: " << resposta << "\n";
-                    if (gerarAudioGeminiTTS(resposta, chave_gemini, "Audio/resposta.wav")) {
+                    if (gerar_audio_tts_local(resposta, "Audio/resposta.wav", cfg_tts_local)) {
                         tocar_audio_interrompivel("Audio/resposta.wav");
                     }
                 }
